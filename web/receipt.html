@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Elzab HTTP Bridge</title>
+  <style>
+    :root { color-scheme: light; font: 16px system-ui, sans-serif; }
+    body { max-width: 1440px; margin: 2rem auto; padding: 0 1rem; color: #202124; }
+    h1 { font-size: 1.6rem; }
+    .page-layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, .9fr); align-items: start; gap: 1.5rem; }
+    .main-column { min-width: 0; }
+    fieldset { margin: 1rem 0; padding: 1rem; border: 1px solid #bbb; border-radius: 8px; }
+    label { display: block; margin: .75rem 0 .25rem; }
+    input, textarea { box-sizing: border-box; width: 100%; padding: .6rem; font: inherit; }
+    textarea { min-height: 9rem; resize: vertical; }
+    button { margin-top: 1rem; padding: .7rem 1rem; font: inherit; cursor: pointer; }
+    .warning { padding: .75rem; background: #fff3cd; border-radius: 6px; }
+    #result { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .connection, .log-panel { margin: 1rem 0; padding: 1rem; border: 1px solid #bbb; border-radius: 8px; }
+    .connection { display: flex; flex-wrap: wrap; gap: .5rem 2rem; background: #f3f4f6; }
+    .tcp-status { flex-basis: 100%; }
+    .tcp-status[data-state="connected"] { color: #166534; }
+    .tcp-status[data-state="disconnected"] { color: #b91c1c; }
+    .printer-controls { display: flex; align-items: end; gap: .5rem; }
+    .printer-controls input { flex: 1; min-width: 0; }
+    .printer-controls button { flex-shrink: 0; margin: 0; }
+    #unique-number-result { margin: .75rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .logs-description { margin-top: -.5rem; color: #4b5563; }
+    #logs { max-height: 32rem; overflow: auto; padding: 1rem; background: #111827; color: #d1fae5; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .logs-header { display: flex; align-items: center; justify-content: space-between; }
+    .logs-header h2 { margin-bottom: .75rem; }
+    .logs-header button { margin: 0 0 .75rem 1rem; }
+    .log-panel { position: sticky; top: 1rem; min-width: 0; }
+    @media (max-width: 900px) {
+      .page-layout { grid-template-columns: minmax(0, 1fr); }
+      .log-panel { position: static; }
+      #logs { max-height: 32rem; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page-layout">
+    <div class="main-column">
+      <h1>Elzab HTTP Bridge</h1>
+      <section class="connection" aria-label="Подключения">
+        <div><strong>HTTP-интерфейс:</strong> 127.0.0.1:9000</div>
+        <div><strong>TCP-адрес ElzabRemotePrinter:</strong> 127.0.0.1:9999</div>
+        <div id="http-status" class="tcp-status" data-state="connected" role="status" aria-live="polite">
+          HTTP-сервер: доступен на 127.0.0.1:9000
+        </div>
+        <div id="tcp-status" class="tcp-status" data-state="unknown" role="status" aria-live="polite">
+          TCP-мост: проверка подключения…
+        </div>
+      </section>
+
+      <h2>Тестовая печать</h2>
+      <p class="warning">Отправка может напечатать настоящий фискальный чек. Проверьте принтер, ставку налога и сумму перед отправкой.</p>
+
+      <form id="receipt-form">
+        <fieldset>
+          <legend>Принтер</legend>
+          <label for="printer-id">Идентификатор из конфигурации printers</label>
+          <div class="printer-controls">
+            <input id="printer-id" value="warsztat24" required>
+            <button id="read-number" type="button">Получить read_unique_number</button>
+          </div>
+          <pre id="unique-number-result" aria-live="polite"></pre>
+        </fieldset>
+
+        <fieldset>
+          <legend>Позиция</legend>
+          <label for="item-name">Текст чека</label>
+          <textarea id="item-name" placeholder="Введите текст чека построчно" required></textarea>
+          <label for="price">Цена (до 2 знаков после точки или запятой)</label>
+          <input id="price" inputmode="decimal" placeholder="например, 12.50" required>
+          <label for="tax-rate">Ставка налога, настроенная в принтере</label>
+          <input id="tax-rate" placeholder="например, A" required>
+          <label for="quantity">Количество</label>
+          <input id="quantity" inputmode="decimal" value="1" required>
+          <label for="unit">Единица измерения</label>
+          <input id="unit" value="шт.">
+        </fieldset>
+
+        <fieldset>
+          <legend>Оплата</legend>
+          <label for="payment-name">Название способа оплаты</label>
+          <input id="payment-name" placeholder="например, Gotowka" required>
+          <label for="payment-value">Сумма оплаты (до 2 знаков после точки или запятой)</label>
+          <input id="payment-value" inputmode="decimal" placeholder="например, 12.50" required>
+        </fieldset>
+
+        <button id="submit" type="submit">Отправить чек на печать</button>
+      </form>
+
+      <h2>Ответ</h2>
+      <pre id="result" aria-live="polite"></pre>
+    </div>
+
+    <section class="log-panel" aria-labelledby="logs-title">
+      <div class="logs-header">
+        <h2 id="logs-title">Журнал обмена</h2>
+        <button id="clear-ui-logs" type="button">К последним событиям</button>
+      </div>
+      <p class="logs-description">Входящие HTTP-запросы: адрес источника и полученный XML. Исходящие TCP-команды: адрес принтера и отправленный XML. Здесь также отображаются ответы и ошибки.</p>
+      <pre id="logs" aria-live="polite">Ожидание событий…</pre>
+    </section>
+  </main>
+
+  <script>
+    const form = document.querySelector("#receipt-form");
+    const result = document.querySelector("#result");
+    const submit = document.querySelector("#submit");
+    const readNumber = document.querySelector("#read-number");
+    const uniqueNumberResult = document.querySelector("#unique-number-result");
+    const tcpStatus = document.querySelector("#tcp-status");
+    const logs = document.querySelector("#logs");
+    const clearUiLogs = document.querySelector("#clear-ui-logs");
+    const moneyPattern = /^\d+(?:[.,]\d{1,2})?$/;
+    const quantityPattern = /^\d+(?:[.,]\d+)?$/;
+    const bridgeUrl = "http://127.0.0.1:9000";
+    let logsLoaded = false;
+
+    async function refreshLogs() {
+      try {
+        const response = await fetch(`${bridgeUrl}/logs`);
+        const responseBody = await response.text();
+        const followLatest = !logsLoaded || logs.scrollHeight - logs.scrollTop - logs.clientHeight < 24;
+        logs.textContent = responseBody || "Событий пока нет.";
+        if (followLatest) logs.scrollTop = logs.scrollHeight;
+        logsLoaded = true;
+      } catch (error) {
+        logs.textContent = `Не удалось получить журнал: ${error}`;
+      }
+    }
+
+    async function refreshTcpStatus() {
+      try {
+        const response = await fetch(`${bridgeUrl}/status`);
+        const status = await response.json();
+        const httpStatus = status.http_server;
+        const tcpStatusValue = status.tcp_bridge;
+        document.querySelector("#http-status").dataset.state =
+          httpStatus.status === "available" ? "connected" : "disconnected";
+        document.querySelector("#http-status").textContent =
+          `HTTP-сервер: ${httpStatus.status === "available" ? "доступен" : "недоступен"} (${httpStatus.address})`;
+        tcpStatus.dataset.state = tcpStatusValue.status === "available" ? "connected" : "disconnected";
+        tcpStatus.textContent = tcpStatusValue.status === "available"
+          ? `TCP-мост доступен: ${tcpStatusValue.address} (${new Date().toLocaleTimeString()})`
+          : `TCP-мост недоступен: ${tcpStatusValue.address}${tcpStatusValue.error ? ` (${tcpStatusValue.error})` : ""}`;
+      } catch (error) {
+        tcpStatus.dataset.state = "disconnected";
+        tcpStatus.textContent = `TCP-мост: не удалось проверить состояние: ${error}`;
+      }
+    }
+
+    clearUiLogs.addEventListener("click", () => {
+      logs.scrollTop = logs.scrollHeight;
+    });
+
+    refreshLogs();
+    setInterval(refreshLogs, 1000);
+    refreshTcpStatus();
+    setInterval(refreshTcpStatus, 5000);
+
+    function xmlEscape(value) {
+      return value.replace(/[<>&'"]/g, character => ({
+        "<": "&lt;",
+        ">": "&gt;",
+        "&": "&amp;",
+        "'": "&apos;",
+        '"': "&quot;"
+      })[character]);
+    }
+
+    readNumber.addEventListener("click", async () => {
+      const printerId = document.getElementById("printer-id").value.trim();
+      if (!printerId) {
+        uniqueNumberResult.textContent = "Укажите идентификатор принтера.";
+        return;
+      }
+
+      readNumber.disabled = true;
+      uniqueNumberResult.textContent = "Запрашиваю уникальный номер…";
+      const xml = `<command><printer_id>${xmlEscape(printerId)}</printer_id><read_unique_number /></command>`;
+      try {
+        const response = await fetch(`${bridgeUrl}/print`, {
+          method: "POST",
+          headers: { "Content-Type": "application/xml; charset=utf-8" },
+          body: xml
+        });
+        const responseBody = await response.text();
+        uniqueNumberResult.textContent = `HTTP ${response.status}\n${responseBody}`;
+      } catch (error) {
+        uniqueNumberResult.textContent = `Ошибка соединения: ${error}`;
+      } finally {
+        readNumber.disabled = false;
+      }
+    });
+
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (!form.reportValidity()) return;
+
+      const fields = Object.fromEntries(
+        ["printer-id", "item-name", "price", "tax-rate", "quantity", "unit", "payment-name", "payment-value"]
+          .map(id => [id, document.getElementById(id).value.trim()])
+      );
+      if (!moneyPattern.test(fields.price) || !moneyPattern.test(fields["payment-value"])) {
+        result.textContent = "Цена и оплата должны быть числами с максимум двумя знаками после разделителя.";
+        return;
+      }
+      if (!quantityPattern.test(fields.quantity)) {
+        result.textContent = "Проверьте количество.";
+        return;
+      }
+      if (!window.confirm("Отправить команду на печать? Если подключён рабочий принтер, чек будет напечатан.")) {
+        return;
+      }
+
+      const xml = `<command><printer_id>${xmlEscape(fields["printer-id"])}</printer_id><receipt>` +
+        `<item><name>${xmlEscape(fields["item-name"])}</name><price>${fields.price}</price>` +
+        `<tax_rate>${xmlEscape(fields["tax-rate"])}</tax_rate><quantity>${fields.quantity}</quantity>` +
+        `<unit>${xmlEscape(fields.unit)}</unit></item>` +
+        `<payment><name>${xmlEscape(fields["payment-name"])}</name>` +
+        `<value>${fields["payment-value"]}</value></payment></receipt></command>`;
+
+      submit.disabled = true;
+      result.textContent = "Отправляю запрос…";
+      try {
+        const response = await fetch(`${bridgeUrl}/print`, {
+          method: "POST",
+          headers: { "Content-Type": "application/xml; charset=utf-8" },
+          body: xml
+        });
+        const responseBody = await response.text();
+        result.textContent = `HTTP ${response.status}\n${responseBody}`;
+      } catch (error) {
+        result.textContent = `Ошибка соединения: ${error}`;
+      } finally {
+        submit.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
